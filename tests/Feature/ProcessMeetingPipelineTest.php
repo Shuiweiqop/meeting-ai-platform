@@ -179,3 +179,20 @@ it('only renames generic labels, never a name already in the transcript', functi
 
     expect($result[0]['speaker'])->toBe('Nigel');
 });
+
+it('repairs minutes.seconds timestamps that break the JSON', function () {
+    $raw = '[{"start": 59.5, "speaker": "Speaker A", "text": "a"}, {"start": 1.00.734, "speaker": "Speaker B", "text": "b"}, {"start": 2.05.5, "speaker": "Speaker A", "text": "c"}]';
+
+    $segments = invokeParseSegments(Meeting::factory()->create(), $raw);
+
+    expect($segments)->toHaveCount(3)
+        ->and(array_column($segments, 'start'))->toBe([59.5, 60.734, 125.5])
+        ->and(array_column($segments, 'speaker'))->toBe(['Speaker A', 'Speaker B', 'Speaker A']);
+});
+
+it('converts clock-style start strings to seconds', function () {
+    $raw = '[{"start": "1:15.3", "text": "a"}, {"start": "0:01:05", "text": "b"}, {"start": "12.5", "text": "c"}]';
+
+    expect(array_column(invokeParseSegments(Meeting::factory()->create(), $raw), 'start'))
+        ->toBe([75.3, 65.0, 12.5]);
+});

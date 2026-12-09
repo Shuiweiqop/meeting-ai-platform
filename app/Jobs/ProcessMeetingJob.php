@@ -177,6 +177,9 @@ Return ONLY a valid JSON array — no markdown, no code fences, no commentary.
 Each element must follow this exact structure:
 {"start": <start time in seconds as a float>, "speaker": "<Speaker A, Speaker B, ...>", "text": "<spoken text>"}
 
+"start" is the total number of seconds from the beginning of the recording, written as a
+plain number. For example, 1 minute 15.3 seconds is 75.3, never 1:15.3 or 1.15.3.
+
 Example:
 [{"start": 0.0, "speaker": "Speaker A", "text": "Good morning everyone."}, {"start": 4.2, "speaker": "Speaker B", "text": "Morning! Let's get started."}]
 PROMPT;
@@ -225,6 +228,15 @@ PROMPT;
 
     private function parseSegments(string $raw): array
     {
+        // Past the one-minute mark Gemini sometimes writes "start": 1.00.734
+        // (minutes.seconds.fraction). That is not a valid JSON number, so the whole
+        // reply failed to decode and the raw JSON was shown as one segment.
+        $raw = preg_replace_callback(
+            '/("start"\s*:\s*)(\d+)\.(\d{1,2})\.(\d+)/',
+            fn ($m) => $m[1].((int) $m[2] * 60 + (int) $m[3]).'.'.$m[4],
+            $raw,
+        );
+
         $segments = GeminiJson::decode($raw);
 
         if (! is_array($segments) || empty($segments)) {
@@ -235,10 +247,23 @@ PROMPT;
 
         // Normalise keys
         return array_map(fn ($s) => [
-            'start' => (float) ($s['start'] ?? 0.0),
+            'start' => $this->toSeconds($s['start'] ?? 0.0),
             'speaker' => (string) ($s['speaker'] ?? ''),
             'text' => (string) ($s['text'] ?? ''),
         ], $segments);
+    }
+
+    /**
+     * Accepts seconds (75.3 or "75.3") and clock strings ("1:15", "1:15.3", "0:01:15").
+     */
+    private function toSeconds(mixed $value): float
+    {
+        if (is_string($value) && str_contains($value, ':')) {
+            return collect(explode(':', $value))
+                ->reduce(fn ($total, $part) => $total * 60 + (float) $part, 0.0);
+        }
+
+        return is_numeric($value) ? (float) $value : 0.0;
     }
 
     // ─── Speaker mapping ─────────────────────────────────────────────────────
