@@ -3,7 +3,6 @@
 namespace App\Jobs;
 
 use App\Enums\ProcessingStage;
-use App\Events\MeetingStatusUpdated;
 use App\Mail\MeetingProcessedMail;
 use App\Mail\TodoAssignedMail;
 use App\Models\AiSummary;
@@ -20,11 +19,11 @@ use Gemini\Data\Blob;
 use Gemini\Data\UploadedFile;
 use Gemini\Enums\FileState;
 use Gemini\Enums\MimeType;
+use Gemini\Responses\GenerativeModel\GenerateContentResponse;
 use Illuminate\Contracts\Queue\ShouldBeUnique;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Queue\Queueable;
 use Illuminate\Support\Carbon;
-use Illuminate\Support\Facades\Concurrency;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
@@ -36,7 +35,7 @@ class ProcessMeetingJob implements ShouldBeUnique, ShouldQueue
 
     public int $tries = 3;
 
-    public int $timeout = 600;
+    public int $timeout = 900;
 
     public int $uniqueFor = 3600;
 
@@ -76,6 +75,9 @@ class ProcessMeetingJob implements ShouldBeUnique, ShouldQueue
         // Plain-text content is derived from segments (single definition on the model).
         $content = Transcript::contentFromSegments($segments);
 
+        // Idempotent on retry: a previous attempt may have saved these rows before
+        // failing later, and transcripts.meeting_id is unique.
+        Transcript::where('meeting_id', $this->meeting->id)->delete();
         Transcript::create([
             'meeting_id' => $this->meeting->id,
             'content' => $content,
@@ -85,7 +87,7 @@ class ProcessMeetingJob implements ShouldBeUnique, ShouldQueue
 
         Log::info("ProcessMeetingJob [{$this->meeting->id}]: transcript saved ({$this->countSegments($segments)} segments).");
 
-        // Stage 3: Concurrent summary + todos generation
+        // Stage 3: Summary + todos generation
         $this->updateStage(ProcessingStage::Summarizing);
         $this->summarize($content);
 
@@ -126,7 +128,7 @@ class ProcessMeetingJob implements ShouldBeUnique, ShouldQueue
             $pct = (int) $percentage;
             if ($pct - $lastPct >= 5) {
                 $lastPct = $pct;
-                broadcast(new MeetingStatusUpdated($this->meeting, $pct));
+                $this->meeting->broadcastStatus($pct);
             }
         });
 
@@ -180,9 +182,8 @@ Example:
 PROMPT;
 
         $client = \Gemini::client(config('services.gemini.key'));
-        $raw = $client->generativeModel(model: config('services.gemini.model'))
-            ->generateContent([$this->audioPartFor($client, $audioPath, $mimeType), $prompt])
-            ->text();
+        $raw = $this->responseText($client->generativeModel(model: config('services.gemini.model'))
+            ->generateContent([$this->audioPartFor($client, $audioPath, $mimeType), $prompt]));
 
         return $this->parseSegments($raw);
     }
@@ -274,10 +275,9 @@ Example: {"Speaker A": "Nigel", "Speaker B": "Jefry"}
 Use "Unknown" when you cannot determine the speaker.
 PROMPT;
 
-        $raw = \Gemini::client(config('services.gemini.key'))
+        $raw = $this->responseText(\Gemini::client(config('services.gemini.key'))
             ->generativeModel(model: config('services.gemini.model'))
-            ->generateContent([$prompt."\n\nFULL TRANSCRIPT:\n".$this->segmentsToText($segments)])
-            ->text();
+            ->generateContent([$prompt."\n\nFULL TRANSCRIPT:\n".$this->segmentsToText($segments)]));
 
         $map = GeminiJson::decode($raw);
 
@@ -306,19 +306,21 @@ PROMPT;
             ->implode("\n");
     }
 
-    // ─── Summarisation (concurrent) ───────────────────────────────────────────
+    // ─── Summarisation ───────────────────────────────────────────
 
     private function summarize(string $transcript): void
     {
         $apiKey = config('services.gemini.key');
 
-        [$summaryRaw, $todosRaw] = Concurrency::run([
-            fn () => $this->callGeminiForSummary($transcript, $apiKey),
-            fn () => $this->callGeminiForTodos($transcript, $apiKey),
-        ]);
+        // Sequential on purpose: Concurrency::run() serializes each closure — and
+        // with it this whole job via $this — which exhausted worker memory and
+        // killed the process without ever reaching failed().
+        $summaryRaw = $this->callGeminiForSummary($transcript, $apiKey);
+        $todosRaw = $this->callGeminiForTodos($transcript, $apiKey);
 
         $summaryData = GeminiJson::decode($summaryRaw) ?? [];
 
+        AiSummary::where('meeting_id', $this->meeting->id)->delete();
         AiSummary::create([
             'meeting_id' => $this->meeting->id,
             'summary' => $summaryData['summary'] ?? 'No summary generated.',
@@ -327,6 +329,9 @@ PROMPT;
         ]);
 
         $todos = GeminiJson::decode($todosRaw) ?? [];
+
+        // Delete-then-insert: the number of todos can differ between attempts.
+        TodoItem::where('meeting_id', $this->meeting->id)->delete();
 
         foreach ($todos as $todo) {
             $assignee = null;
@@ -377,8 +382,8 @@ TRANSCRIPT:
 {$transcript}
 PROMPT;
 
-        return \Gemini::client($apiKey)->generativeModel(model: config('services.gemini.model'))
-            ->generateContent([$prompt])->text();
+        return $this->responseText(\Gemini::client($apiKey)->generativeModel(model: config('services.gemini.model'))
+            ->generateContent([$prompt]));
     }
 
     private function callGeminiForTodos(string $transcript, string $apiKey): string
@@ -402,8 +407,22 @@ TRANSCRIPT:
 {$transcript}
 PROMPT;
 
-        return \Gemini::client($apiKey)->generativeModel(model: config('services.gemini.model'))
-            ->generateContent([$prompt])->text();
+        return $this->responseText(\Gemini::client($apiKey)->generativeModel(model: config('services.gemini.model'))
+            ->generateContent([$prompt]));
+    }
+
+    /**
+     * Gemini 2.5 can return several parts (e.g. a thought part plus the answer);
+     * the SDK's text() accessor throws on anything but a single part. Join the
+     * non-thought text parts instead.
+     */
+    private function responseText(GenerateContentResponse $response): string
+    {
+        return collect($response->parts())
+            ->reject(fn ($part) => $part->thought === true)
+            ->pluck('text')
+            ->filter()
+            ->implode('');
     }
 
     // ─── Notifications ────────────────────────────────────────────────────────

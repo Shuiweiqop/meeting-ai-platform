@@ -1,0 +1,57 @@
+# Server deployment: runs the whole app in Docker on top of docker-compose.yml.
+#   docker compose -f docker-compose.yml -f docker-compose.server.yml up -d --build
+#
+# The environment blocks below point Laravel at the other containers by service
+# name. Real environment variables win over .env, so the same .env works for
+# host-based local dev and here. Browser-facing VITE_REVERB_* values are baked
+# in at `npm run build` time — set them in .env to the server's IP/domain first.
+
+x-app: &app
+  build: .
+  image: meeting-ai-app
+  restart: unless-stopped
+  volumes:
+    - .:/var/www/html
+  working_dir: /var/www/html
+  environment:
+    DB_HOST: mysql
+    DB_PORT: 3306
+    REDIS_HOST: redis
+    REDIS_PORT: 6379
+    REVERB_HOST: reverb
+    REVERB_PORT: 8080
+    REVERB_SCHEME: http
+  depends_on:
+    mysql:
+      condition: service_healthy
+    redis:
+      condition: service_started
+  networks:
+    - meeting_ai_network
+
+services:
+  app:
+    <<: *app
+    container_name: meeting_ai_app
+    ports:
+      - "8000:8000"
+    command: php artisan serve --host=0.0.0.0 --port=8000
+
+  queue:
+    <<: *app
+    container_name: meeting_ai_queue
+    command: php artisan queue:work --tries=3 --timeout=900
+
+  reverb:
+    <<: *app
+    container_name: meeting_ai_reverb
+    ports:
+      - "8080:8080"
+    command: php artisan reverb:start --host=0.0.0.0 --port=8080
+
+  # Runs meetings:fail-stuck every 10 min, which rescues meetings whose worker
+  # died mid-job (see .agents/pipeline.md). Without it they stay `processing`.
+  scheduler:
+    <<: *app
+    container_name: meeting_ai_scheduler
+    command: php artisan schedule:work
