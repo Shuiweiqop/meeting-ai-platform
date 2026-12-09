@@ -9,6 +9,7 @@ Requires: Docker (MySQL container on host port `3307`, Redis on `16379` — see 
 - `composer run dev` — one command, six concurrent processes via `concurrently`: `php artisan serve` + `queue:listen` + `pail` (log tail) + `vite` + `reverb:start` (WebSocket server) + `schedule:work` (scheduler for `meetings:fail-stuck`). Defined in `composer.json` → `scripts.dev`. Killing the command (`--kill-others`) stops all six.
 - The only thing `composer dev` does NOT start is Docker (MySQL + Redis) — start that first with `docker compose up -d`.
 - Server deployment (whole app in Docker, built from `Dockerfile`): `docker compose -f docker-compose.yml -f docker-compose.server.yml up -d --build` — adds `app`, `queue`, `reverb`, `scheduler` containers. Don't run it alongside `composer dev`: both bind 8000/8080 and both run a queue worker.
+  Production sits behind Nginx + Let's Encrypt (`deploy/nginx/meeting-ai.conf`); app/reverb ports are bound to 127.0.0.1 because `bootstrap/app.php` trusts all proxies (`trustProxies(at: '*')`) — never publish them directly.
 - `php artisan test --parallel` or `./vendor/bin/pest --parallel` — matches `.github/workflows/ci.yml` exactly
 - `npm run build` — production frontend build (also the CI step)
 

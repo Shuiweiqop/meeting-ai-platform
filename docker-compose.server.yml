@@ -3,8 +3,14 @@
 #
 # The environment blocks below point Laravel at the other containers by service
 # name. Real environment variables win over .env, so the same .env works for
-# host-based local dev and here. Browser-facing VITE_REVERB_* values are baked
-# in at `npm run build` time — set them in .env to the server's IP/domain first.
+# host-based local dev and here.
+#
+# Nginx (deploy/nginx/meeting-ai.conf) is the only public entry point: it
+# terminates HTTPS and proxies / to app:8000 and /app/ (WebSocket) to
+# reverb:8080. Both ports are bound to 127.0.0.1 — keep it that way, because
+# bootstrap/app.php trusts X-Forwarded-* headers from any proxy.
+# The browser reaches Reverb through Nginx on 443, so VITE_REVERB_* in .env must
+# be the public domain/443/https. They are baked in at `npm run build` time.
 
 x-app: &app
   build: .
@@ -34,7 +40,7 @@ services:
     <<: *app
     container_name: meeting_ai_app
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
     command: php artisan serve --host=0.0.0.0 --port=8000
 
   queue:
@@ -46,7 +52,7 @@ services:
     <<: *app
     container_name: meeting_ai_reverb
     ports:
-      - "8080:8080"
+      - "127.0.0.1:8080:8080"
     command: php artisan reverb:start --host=0.0.0.0 --port=8080
 
   # Runs meetings:fail-stuck every 10 min, which rescues meetings whose worker
