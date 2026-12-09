@@ -64,13 +64,13 @@ class ProcessMeetingJob implements ShouldBeUnique, ShouldQueue
 
         // Stage 1: Transcribe audio → timestamped segments
         $this->updateStage(ProcessingStage::Transcribing);
-        $segments = $this->transcribe($participantNames, $audioStoragePath);
+        $segments = $this->transcribe($audioStoragePath);
 
-        // Stage 2: Map generic "Speaker A" labels to real names
+        // Stage 2: Map generic "Speaker A" labels to real names, using evidence in the
+        // conversation (self-introductions, being addressed by name). Runs even when
+        // the meeting has no known participants, because names are often spoken aloud.
         $this->updateStage(ProcessingStage::MappingSpeakers);
-        if (count($participantNames) > 0) {
-            $segments = $this->mapSpeakers($segments, $participantNames);
-        }
+        $segments = $this->mapSpeakers($segments, $participantNames);
 
         // Plain-text content is derived from segments (single definition on the model).
         $content = Transcript::contentFromSegments($segments);
@@ -159,26 +159,26 @@ class ProcessMeetingJob implements ShouldBeUnique, ShouldQueue
      * Calls Gemini to transcribe audio and returns an array of timestamped segments.
      * Each segment: ['start' => float, 'speaker' => string, 'text' => string]
      */
-    private function transcribe(array $participantNames = [], ?string $audioStoragePath = null): array
+    private function transcribe(?string $audioStoragePath = null): array
     {
         $storagePath = $audioStoragePath ?? $this->meeting->audio_path;
         $audioPath = Storage::disk('local')->path($storagePath);
         $mimeType = $this->resolveMimeType($storagePath);
 
-        $nameHint = count($participantNames) > 0
-            ? 'The following people may be present: '.implode(', ', $participantNames).'. '.
-              'Label each speaker by their actual name when identifiable; otherwise use Speaker A, Speaker B, etc.'
-            : 'If multiple speakers are present, use Speaker A, Speaker B, etc.';
+        $prompt = <<<'PROMPT'
+Transcribe this audio recording with timestamps.
 
-        $prompt = <<<PROMPT
-Transcribe this audio recording with timestamps. {$nameHint}
+Speakers: tell speakers apart by their voice only. Label them "Speaker A", "Speaker B",
+"Speaker C", and so on, in the order they first speak, and keep the same label for the
+same voice for the whole recording. Do NOT use real names here, even if someone says
+their name; names are matched in a later step.
 
 Return ONLY a valid JSON array — no markdown, no code fences, no commentary.
 Each element must follow this exact structure:
-{"start": <start time in seconds as a float>, "speaker": "<speaker name or Speaker A>", "text": "<spoken text>"}
+{"start": <start time in seconds as a float>, "speaker": "<Speaker A, Speaker B, ...>", "text": "<spoken text>"}
 
 Example:
-[{"start": 0.0, "speaker": "Nigel", "text": "Good morning everyone."}, {"start": 4.2, "speaker": "Jefry", "text": "Morning! Let's get started."}]
+[{"start": 0.0, "speaker": "Speaker A", "text": "Good morning everyone."}, {"start": 4.2, "speaker": "Speaker B", "text": "Morning! Let's get started."}]
 PROMPT;
 
         $client = \Gemini::client(config('services.gemini.key'));
@@ -262,17 +262,28 @@ PROMPT;
             return $segments;
         }
 
-        $nameList = implode(', ', $participantNames);
         $labelList = implode(', ', $genericLabels);
+        $knownLine = count($participantNames) > 0
+            ? 'People who might be in this meeting (they may or may not speak): '.implode(', ', $participantNames).'.'
+            : 'There is no list of expected participants.';
 
         $prompt = <<<PROMPT
 A meeting transcript uses these generic speaker labels: {$labelList}
-Known participants: {$nameList}
+{$knownLine}
 
-Using context clues (how people address each other, names mentioned), map each generic label to the most likely participant.
-Respond with ONLY a valid JSON object — no markdown, no code fences.
-Example: {"Speaker A": "Nigel", "Speaker B": "Jefry"}
-Use "Unknown" when you cannot determine the speaker.
+Decide each label's real name ONLY from evidence in the transcript, for example:
+- a self-introduction ("I'm Alex", "This is Sarah from design")
+- being addressed by name and answering ("Sarah, any update?" followed by that speaker replying)
+- someone else describing what a named person said or will do, matching what this speaker said
+
+Rules:
+- A name may come from the transcript itself; it does not have to be on the list above.
+- Never guess. If the evidence is weak, map the label to "Unknown".
+- Each name can be used for at most one label.
+- Do not assign a listed person just because they are the only name you were given.
+
+Respond with ONLY a valid JSON object, no markdown, no code fences.
+Example: {"Speaker A": "Alex", "Speaker B": "Sarah", "Speaker C": "Unknown"}
 PROMPT;
 
         $raw = $this->responseText(\Gemini::client(config('services.gemini.key'))
@@ -289,14 +300,7 @@ PROMPT;
 
         Log::info("ProcessMeetingJob [{$this->meeting->id}]: speaker map", $map);
 
-        return array_map(function ($seg) use ($map) {
-            $mapped = $map[$seg['speaker']] ?? null;
-            if ($mapped && $mapped !== 'Unknown') {
-                $seg['speaker'] = $mapped;
-            }
-
-            return $seg;
-        }, $segments);
+        return $this->applySpeakerMap($segments, $map);
     }
 
     private function segmentsToText(array $segments): string
@@ -461,6 +465,32 @@ PROMPT;
             $text .= "\n\n*Action Items:*\n{$todoLines}";
         }
         Http::post($webhookUrl, ['text' => $text]);
+    }
+
+    /**
+     * Applies a {"Speaker A": "Alex", ...} map defensively: only generic labels are
+     * renamed, "Unknown" or empty values keep the generic label, and a name claimed
+     * by more than one label is dropped for all of them (Gemini must not merge
+     * different voices into one person).
+     */
+    private function applySpeakerMap(array $segments, array $map): array
+    {
+        $clean = collect($map)
+            ->filter(fn ($name, $label) => is_string($label) && preg_match('/^Speaker [A-Z]$/i', $label))
+            ->filter(fn ($name) => is_string($name))
+            ->map(fn ($name) => trim($name))
+            ->filter(fn ($name) => $name !== '' && strcasecmp($name, 'Unknown') !== 0 && mb_strlen($name) <= 60);
+
+        $duplicates = $clean->countBy(fn ($name) => mb_strtolower($name))->filter(fn ($count) => $count > 1)->keys();
+        $clean = $clean->reject(fn ($name) => $duplicates->contains(mb_strtolower($name)));
+
+        return array_map(function ($seg) use ($clean) {
+            if ($clean->has($seg['speaker'])) {
+                $seg['speaker'] = $clean->get($seg['speaker']);
+            }
+
+            return $seg;
+        }, $segments);
     }
 
     // ─── Helpers ─────────────────────────────────────────────────────────────
