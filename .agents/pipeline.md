@@ -38,3 +38,10 @@ Two deliberate exceptions exist: `parseSegments()`/`mapSpeakers()` swallow JSON 
 
 ## Gemini response parsing
 All prompt call sites decode through `App\Support\GeminiJson::decode()`, which strips the markdown fences Gemini sometimes adds despite being told not to (unit-tested in `tests/Unit/GeminiJsonTest.php`). Any new Gemini call expecting structured output must decode through it too — a raw `json_decode` silently returns `null` on a fenced reply and downstream `?? []` fallbacks produce empty/default records with no error surfaced.
+
+## Speaker labels
+
+- `transcribe()` separates speakers by voice only and always returns generic labels (`Speaker A`, `Speaker B`, ...). It is deliberately **not** given participant names: with a name list (often just the uploader), Gemini labelled every line with that one name.
+- `mapSpeakers()` then names labels only from evidence in the transcript (self-introductions, being addressed by name). Names may come from the conversation itself, not just team members, and weak evidence maps to `Unknown`.
+- `applySpeakerMap()` enforces the result: only generic labels are renamed, `Unknown`/empty values keep the label, and a name claimed by two labels is dropped for both so different voices are never merged into one person.
+

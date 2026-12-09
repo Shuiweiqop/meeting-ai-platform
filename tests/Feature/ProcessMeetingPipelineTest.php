@@ -116,3 +116,66 @@ it('still saves the status when the broadcast fails', function () {
         ->status->toBe('processing')
         ->processing_stage->toBe('transcribing');
 });
+
+// ─── Speaker mapping ─────────────────────────────────────────────────────────
+
+function invokeApplySpeakerMap(Meeting $meeting, array $segments, array $map): array
+{
+    $job = new ProcessMeetingJob($meeting);
+
+    return (new ReflectionMethod($job, 'applySpeakerMap'))->invoke($job, $segments, $map);
+}
+
+it('renames generic speaker labels from the map', function () {
+    $segments = [
+        ['start' => 0.0, 'speaker' => 'Speaker A', 'text' => "I'm Alex."],
+        ['start' => 2.0, 'speaker' => 'Speaker B', 'text' => 'Hi Alex.'],
+    ];
+
+    $result = invokeApplySpeakerMap(Meeting::factory()->create(), $segments, [
+        'Speaker A' => 'Alex',
+        'Speaker B' => 'Sarah',
+    ]);
+
+    expect(array_column($result, 'speaker'))->toBe(['Alex', 'Sarah']);
+});
+
+it('keeps the generic label for Unknown, empty or non-string names', function () {
+    $segments = [
+        ['start' => 0.0, 'speaker' => 'Speaker A', 'text' => 'a'],
+        ['start' => 1.0, 'speaker' => 'Speaker B', 'text' => 'b'],
+        ['start' => 2.0, 'speaker' => 'Speaker C', 'text' => 'c'],
+    ];
+
+    $result = invokeApplySpeakerMap(Meeting::factory()->create(), $segments, [
+        'Speaker A' => 'Unknown',
+        'Speaker B' => '  ',
+        'Speaker C' => ['Alex'],
+    ]);
+
+    expect(array_column($result, 'speaker'))->toBe(['Speaker A', 'Speaker B', 'Speaker C']);
+});
+
+it('does not merge two voices into one person', function () {
+    $segments = [
+        ['start' => 0.0, 'speaker' => 'Speaker A', 'text' => 'a'],
+        ['start' => 1.0, 'speaker' => 'Speaker B', 'text' => 'b'],
+        ['start' => 2.0, 'speaker' => 'Speaker C', 'text' => 'c'],
+    ];
+
+    $result = invokeApplySpeakerMap(Meeting::factory()->create(), $segments, [
+        'Speaker A' => 'ngyongngng',
+        'Speaker B' => 'NGYONGNGNG',
+        'Speaker C' => 'David',
+    ]);
+
+    expect(array_column($result, 'speaker'))->toBe(['Speaker A', 'Speaker B', 'David']);
+});
+
+it('only renames generic labels, never a name already in the transcript', function () {
+    $segments = [['start' => 0.0, 'speaker' => 'Nigel', 'text' => 'hi']];
+
+    $result = invokeApplySpeakerMap(Meeting::factory()->create(), $segments, ['Nigel' => 'Jefry']);
+
+    expect($result[0]['speaker'])->toBe('Nigel');
+});
