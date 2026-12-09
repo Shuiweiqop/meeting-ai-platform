@@ -19,7 +19,10 @@ return Application::configure(basePath: dirname(__DIR__))
             AddLinkHeadersForPreloadedAssets::class,
         ]);
 
-        //
+        // Behind Nginx (HTTPS termination): trust X-Forwarded-* so URLs come out
+        // as https://. Safe only because the app port is bound to 127.0.0.1 in
+        // docker-compose.server.yml — Nginx is the only way in.
+        $middleware->trustProxies(at: '*');
     })
     ->withExceptions(function (Exceptions $exceptions): void {
         //
