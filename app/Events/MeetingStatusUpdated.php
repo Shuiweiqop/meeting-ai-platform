@@ -5,11 +5,14 @@ namespace App\Events;
 use App\Models\Meeting;
 use Illuminate\Broadcasting\InteractsWithSockets;
 use Illuminate\Broadcasting\PrivateChannel;
-use Illuminate\Contracts\Broadcasting\ShouldBroadcast;
+use Illuminate\Contracts\Broadcasting\ShouldBroadcastNow;
 use Illuminate\Foundation\Events\Dispatchable;
 use Illuminate\Queue\SerializesModels;
 
-class MeetingStatusUpdated implements ShouldBroadcast
+// Now, not queued: a single worker busy running ProcessMeetingJob would hold
+// every queued progress event until the job finished. Failures are absorbed in
+// Meeting::broadcastStatus().
+class MeetingStatusUpdated implements ShouldBroadcastNow
 {
     use Dispatchable, InteractsWithSockets, SerializesModels;
 

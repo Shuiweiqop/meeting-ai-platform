@@ -3,6 +3,10 @@
 use App\Enums\ProcessingStage;
 use App\Jobs\ProcessMeetingJob;
 use App\Models\Meeting;
+use Gemini\Data\Candidate;
+use Gemini\Data\UsageMetadata;
+use Gemini\Responses\GenerativeModel\GenerateContentResponse;
+use Illuminate\Contracts\Broadcasting\Factory;
 
 // parseSegments is private by design (only transcribe() may call it); reflection
 // lets the suite pin its fallback behaviour without widening the API.
@@ -78,4 +82,37 @@ it('returns null for a garbage due date instead of throwing', function () {
     $meeting = Meeting::factory()->create();
 
     expect(invokeParseDueDate($meeting, 'sometime next quarter maybe'))->toBeNull();
+});
+
+// ─── Gemini multi-part responses ─────────────────────────────────────────────
+
+it('joins the text parts of a multi-part Gemini reply and skips thoughts', function () {
+    $response = new GenerateContentResponse(
+        candidates: [Candidate::from(['content' => ['role' => 'model', 'parts' => [
+            ['text' => 'Let me think about the speakers…', 'thought' => true],
+            ['text' => '[{"start": 0.0, '],
+            ['text' => '"speaker": "Nigel", "text": "hi"}]'],
+        ]]])],
+        usageMetadata: UsageMetadata::from(['promptTokenCount' => 1, 'totalTokenCount' => 1]),
+    );
+
+    $job = new ProcessMeetingJob(Meeting::factory()->create());
+
+    expect((new ReflectionMethod($job, 'responseText'))->invoke($job, $response))
+        ->toBe('[{"start": 0.0, "speaker": "Nigel", "text": "hi"}]');
+});
+
+// ─── Broadcast failures ──────────────────────────────────────────────────────
+
+it('still saves the status when the broadcast fails', function () {
+    $meeting = Meeting::factory()->create(['status' => 'pending']);
+
+    $this->mock(Factory::class)
+        ->shouldReceive('event')->andThrow(new RuntimeException('Reverb unreachable'));
+
+    $meeting->transitionTo('processing', ProcessingStage::Transcribing);
+
+    expect($meeting->fresh())
+        ->status->toBe('processing')
+        ->processing_stage->toBe('transcribing');
 });

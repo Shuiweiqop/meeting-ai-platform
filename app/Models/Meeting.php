@@ -11,6 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Database\Eloquent\Relations\HasOne;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Facades\Log;
 
 #[Fillable(['team_id', 'user_id', 'title', 'description', 'audio_path', 'status', 'processing_stage', 'duration_seconds', 'share_token', 'share_expires_at', 'meeting_date'])]
 class Meeting extends Model
@@ -65,7 +66,22 @@ class Meeting extends Model
         }
 
         $this->update(['status' => $status, 'processing_stage' => $stage?->value]);
-        broadcast(new MeetingStatusUpdated($this));
+        $this->broadcastStatus();
+    }
+
+    /**
+     * MeetingStatusUpdated broadcasts synchronously (ShouldBroadcastNow), so a
+     * Reverb outage would otherwise throw out of the pipeline and fail a meeting
+     * whose processing is fine. The DB row is already saved and the Show page's
+     * 15 s poll picks it up, so a failed broadcast is degraded, not fatal.
+     */
+    public function broadcastStatus(?int $extractionProgress = null): void
+    {
+        try {
+            broadcast(new MeetingStatusUpdated($this, $extractionProgress));
+        } catch (\Throwable $e) {
+            Log::warning("Meeting [{$this->id}]: status broadcast failed — {$e->getMessage()}");
+        }
     }
 
     /**
