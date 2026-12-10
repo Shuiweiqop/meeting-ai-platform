@@ -1,58 +1,173 @@
-<p align="center"><a href="https://laravel.com" target="_blank"><img src="https://raw.githubusercontent.com/laravel/art/master/logo-lockup/5%20SVG/2%20CMYK/1%20Full%20Color/laravel-logolockup-cmyk-red.svg" width="400" alt="Laravel Logo"></a></p>
+# Meeting AI Platform
 
-<p align="center">
-<a href="https://github.com/laravel/framework/actions"><img src="https://github.com/laravel/framework/workflows/tests/badge.svg" alt="Build Status"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/dt/laravel/framework" alt="Total Downloads"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/v/laravel/framework" alt="Latest Stable Version"></a>
-<a href="https://packagist.org/packages/laravel/framework"><img src="https://img.shields.io/packagist/l/laravel/framework" alt="License"></a>
-</p>
+Upload a meeting recording and get back a transcript with speakers and timestamps, a written summary, and a list of action items with owners and due dates.
 
-## About Laravel
+**Live:** https://meetingai-ng.duckdns.org
 
-Laravel is a web application framework with expressive, elegant syntax. We believe development must be an enjoyable and creative experience to be truly fulfilling. Laravel takes the pain out of development by easing common tasks used in many web projects, such as:
+Built with Laravel 13, React (Inertia), and the Google Gemini API. Deployed on AWS EC2 with Docker Compose, behind Nginx with HTTPS.
 
-- [Simple, fast routing engine](https://laravel.com/docs/routing).
-- [Powerful dependency injection container](https://laravel.com/docs/container).
-- Multiple back-ends for [session](https://laravel.com/docs/session) and [cache](https://laravel.com/docs/cache) storage.
-- Expressive, intuitive [database ORM](https://laravel.com/docs/eloquent).
-- Database agnostic [schema migrations](https://laravel.com/docs/migrations).
-- [Robust background job processing](https://laravel.com/docs/queues).
-- [Real-time event broadcasting](https://laravel.com/docs/broadcasting).
+---
 
-Laravel is accessible, powerful, and provides tools required for large, robust applications.
+## Features
 
-## Learning Laravel
+- **Large uploads**: audio or video (MP3, WAV, M4A, OGG, MP4, MOV, WEBM, MKV, AVI), sent in 5 MB chunks and merged on the server
+- **Transcription**: timestamped segments, speakers separated by voice, then named from what is said in the meeting (self-introductions, people addressing each other)
+- **AI summary**: a short summary plus key points
+- **Action items**: extracted from the conversation with an owner and a due date when one is mentioned; can be reassigned and checked off
+- **Editable transcript**: fix a speaker name or a wrong word after the AI pass
+- **Live progress**: each processing stage appears in the browser as it happens, over WebSockets (Laravel Reverb)
+- **Teams**: share meetings with team members; action items can be assigned to them
+- **Sharing**: read-only links with an expiry date
+- **Exports**: meeting as PDF, meetings as an `.ics` calendar feed
+- **Notifications**: email when processing finishes, optional Slack webhook
 
-Laravel has the most extensive and thorough [documentation](https://laravel.com/docs) and video tutorial library of all modern web application frameworks, making it a breeze to get started with the framework.
+## Tech stack
 
-In addition, [Laracasts](https://laracasts.com) contains thousands of video tutorials on a range of topics including Laravel, modern PHP, unit testing, and JavaScript. Boost your skills by digging into our comprehensive video library.
+| Layer | Tools |
+|---|---|
+| Backend | Laravel 13, PHP 8.3, queued jobs, Laravel Reverb |
+| Frontend | React, Inertia.js, Tailwind CSS, Vite |
+| AI | Google Gemini API (`gemini-2.5-flash` by default) |
+| Media | FFmpeg (audio extraction from video) |
+| Data | MySQL 8, Redis |
+| Infrastructure | AWS EC2, Elastic IP, Docker Compose, Nginx, Let's Encrypt |
+| Quality | Pest (122 tests), Laravel Pint, GitHub Actions CI |
 
-You can also watch bite-sized lessons with real-world projects on [Laravel Learn](https://laravel.com/learn), where you will be guided through building a Laravel application from scratch while learning PHP fundamentals.
+## How a recording is processed
 
-## Agentic Development
+`ProcessMeetingJob` runs on the queue and moves the meeting through these stages. Each stage is broadcast to the browser.
 
-Laravel's predictable structure and conventions make it ideal for AI coding agents like Claude Code, Cursor, and GitHub Copilot. Install [Laravel Boost](https://laravel.com/docs/ai) to supercharge your AI workflow:
+1. **Extract audio**: FFmpeg pulls the audio track out of video files
+2. **Transcribe**: Gemini returns timestamped segments, labelling speakers `Speaker A`, `Speaker B`, ... by voice only
+3. **Identify speakers**: a second Gemini call names each label, but only from evidence in the transcript; weak evidence keeps the generic label
+4. **Summarize**: Gemini writes the summary and extracts action items
 
-```bash
-composer require laravel/boost --dev
+The job is safe to retry: each stage replaces its previous output instead of inserting duplicates. A scheduled command (`meetings:fail-stuck`, every 10 minutes) marks meetings as failed if a worker died part way through.
 
-php artisan boost:install
+## Architecture
+
+```mermaid
+flowchart LR
+    U[Browser] -->|HTTPS 443| N[Nginx<br/>Let's Encrypt]
+    N -->|/app/ WebSocket| R[Reverb :8080]
+    N -->|everything else| A[Laravel app :8000]
+
+    subgraph EC2 ["AWS EC2 (Docker Compose)"]
+        N
+        A
+        R
+        Q[Queue worker]
+        S[Scheduler]
+        M[(MySQL)]
+        D[(Redis)]
+    end
+
+    A -->|save meeting, queue job| M
+    Q -->|run ProcessMeetingJob| M
+    Q -->|transcribe, summarize| G[Gemini API]
+    Q -->|progress events| R
+    S -->|meetings:fail-stuck| M
+    A --> D
 ```
 
-Boost provides your agent 15+ tools and skills that help agents build Laravel applications while following best practices.
+- **Nginx is the only public entry point.** Security Group allows 22 (SSH, from one IP), 80, and 443. The app and Reverb ports are bound to `127.0.0.1`, so Laravel can safely trust the proxy headers (`trustProxies(at: '*')`).
+- **One image, four roles.** `app`, `queue`, `reverb`, and `scheduler` all run the same image built from `Dockerfile`, each with a different command.
+- **Containers talk by service name.** Inside Docker, Laravel reaches MySQL at `mysql:3306` and Reverb at `reverb:8080`; the browser reaches Reverb through Nginx at `wss://<domain>/app/`.
 
-## Contributing
+## Running locally
 
-Thank you for considering contributing to the Laravel framework! The contribution guide can be found in the [Laravel documentation](https://laravel.com/docs/contributions).
+Requires PHP 8.3, Composer, Node 20+, FFmpeg, and Docker (for MySQL and Redis).
 
-## Code of Conduct
+```bash
+composer install && npm install
+cp .env.example .env
+php artisan key:generate
+# set GEMINI_API_KEY in .env
 
-In order to ensure that the Laravel community is welcoming to all, please review and abide by the [Code of Conduct](https://laravel.com/docs/contributions#code-of-conduct).
+docker compose up -d          # MySQL on 127.0.0.1:3307, Redis on 127.0.0.1:16379
+php artisan migrate
+composer run dev              # app, queue, Reverb, scheduler, Vite, and log tail together
+```
 
-## Security Vulnerabilities
+Open http://localhost:8000.
 
-If you discover a security vulnerability within Laravel, please send an e-mail to Taylor Otwell via [taylor@laravel.com](mailto:taylor@laravel.com). All security vulnerabilities will be promptly addressed.
+## Deployment (AWS EC2)
 
-## License
+The production setup, step by step:
 
-The Laravel framework is open-sourced software licensed under the [MIT license](https://opensource.org/licenses/MIT).
+1. **EC2**: Ubuntu, `t3.small` (2 vCPU, 2 GB RAM), 20 GB gp3 disk, 2 GB swap file
+2. **Elastic IP** attached to the instance, so the address survives stop and start
+3. **Domain**: a DNS A record pointing to the Elastic IP
+4. **Security Group**: 22 from my IP only, 80 and 443 from anywhere
+5. **App**: clone the repo, fill in `.env` (see the server section at the end of `.env.example`), then
+
+   ```bash
+   # lets plain `docker compose` read both files
+   echo 'COMPOSE_FILE=docker-compose.yml:docker-compose.server.yml' >> .env
+
+   docker compose up -d --build
+   docker compose run --rm app composer install --no-dev --optimize-autoloader
+   docker compose run --rm app php artisan key:generate
+   docker compose run --rm app php artisan migrate --force
+   docker compose run --rm app php artisan storage:link
+
+   # the image has no Node; build the frontend with a throwaway container
+   docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/app -w /app \
+     node:22-alpine sh -c "npm ci && npm run build"
+   ```
+
+6. **Nginx + HTTPS**: copy `deploy/nginx/meeting-ai.conf` to `/etc/nginx/sites-available/`, enable it, then
+
+   ```bash
+   sudo certbot --nginx -d <your-domain> --redirect
+   ```
+
+   Certbot renews the certificate automatically.
+
+`VITE_*` values are compiled into the JavaScript at build time, so rebuild the frontend after changing them.
+
+### Updating
+
+```bash
+git pull
+docker compose up -d --build
+docker compose restart app queue reverb   # long-running workers load code at start
+```
+
+## Problems found in production
+
+These all worked on my laptop and only failed after deploying. Each one is fixed and most are covered by a test.
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| Upload stuck at 0% | `crypto.randomUUID()` only exists on HTTPS or localhost; the server was plain HTTP at first | Fallback using `crypto.getRandomValues()`, then HTTPS |
+| Transcription failed at random | Gemini 2.5 sometimes returns several response parts (including "thought" parts); the SDK's `->text()` only accepts one | Join the text parts and skip thoughts |
+| Queue worker died with no error, meeting stuck | `Concurrency::run()` serialized the whole job object (via `$this`) for the child process and hit the 128 MB memory limit | Call the two Gemini requests one after the other |
+| Retries could never succeed | A failed run had already saved the transcript; the retry hit a unique key | Each stage deletes its old output first, so the job is idempotent |
+| Progress steps all appeared at the end | Broadcast events went through the queue, and the only worker was busy with the job | `ShouldBroadcastNow` |
+| Queue and Reverb crashed on boot | They started before MySQL accepted connections | MySQL healthcheck plus `depends_on: condition: service_healthy` |
+| Every line labelled with the uploader's name | The transcription prompt passed the participant list; with one name, Gemini used it for everyone | Separate speakers by voice first, name them in a second step from evidence only |
+| Transcript shown as raw JSON | Past one minute, Gemini wrote timestamps like `1.00.734`, which is not valid JSON | Repair `minutes.seconds` timestamps before decoding |
+| Pages broken behind HTTPS | Laravel saw plain HTTP from Nginx and generated `http://` URLs (mixed content) | Trust the proxy headers; keep app ports on localhost |
+| Recordings over 2 MB fail to upload | The PHP image has no `php.ini`; the default 2 MB limit rejects the 5 MB chunks | Set `upload_max_filesize` and `post_max_size` in the Dockerfile |
+
+## Known limitations
+
+- **Speaker names depend on the audio.** Separation is done by voice, so similar voices (or synthetic test audio) can be merged into one speaker. Names are only assigned when the conversation gives clear evidence; otherwise the transcript keeps `Speaker A`, `Speaker B`. Speakers can be corrected with **Edit transcript**.
+- **Timestamps are estimated by Gemini** and can drift on longer recordings.
+- **Single server.** Recordings are stored on the instance disk and MySQL runs in a container on the same machine.
+
+## Testing
+
+```bash
+php artisan test --parallel
+./vendor/bin/pint --test
+```
+
+GitHub Actions runs Pint, the test suite, and `npm run build` on pushes and pull requests to `main`.
+
+## Roadmap
+
+- Store recordings in S3, with access through an IAM role instead of keys
+- Deploy automatically from GitHub Actions after tests pass
+- CloudWatch logs and alarms
