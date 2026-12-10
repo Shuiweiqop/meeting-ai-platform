@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Jobs\ProcessMeetingJob;
 use App\Models\Meeting;
+use App\Support\Recordings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Auth;
@@ -73,6 +74,9 @@ class ChunkUploadController extends Controller
 
         fclose($out);
         Storage::disk('local')->deleteDirectory("chunks/{$uploadId}");
+
+        // Chunks are merged locally; the finished file then moves to S3 in production.
+        Recordings::storeFromLocal($finalRelPath);
 
         $meeting = Meeting::create([
             'user_id' => Auth::id(),

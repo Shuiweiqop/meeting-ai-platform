@@ -6,6 +6,7 @@ use App\Http\Requests\StoreMeetingRequest;
 use App\Jobs\ProcessMeetingJob;
 use App\Models\Meeting;
 use App\Models\Team;
+use App\Support\Recordings;
 use Barryvdh\DomPDF\Facade\Pdf;
 use FFMpeg\FFMpeg;
 use FFMpeg\Format\Audio\Mp3;
@@ -17,7 +18,7 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Inertia\Inertia;
 use Inertia\Response;
-use Symfony\Component\HttpFoundation\BinaryFileResponse;
+use Symfony\Component\HttpFoundation\Response as SymfonyResponse;
 
 class MeetingController extends Controller
 {
@@ -55,8 +56,9 @@ class MeetingController extends Controller
 
         if ($isVideo) {
             $audioPath = $this->extractAudio($uploaded->getRealPath());
+            Recordings::storeFromLocal($audioPath);
         } else {
-            $audioPath = $uploaded->store('meetings', 'local');
+            $audioPath = $uploaded->store('meetings', Recordings::diskName());
         }
 
         $meeting = Meeting::create([
@@ -115,13 +117,20 @@ class MeetingController extends Controller
         ]);
     }
 
-    // Audio lives on the private local disk (never the public one — recordings
-    // must not be reachable without this ownership check). BinaryFileResponse
-    // handles HTTP Range requests, which <audio> seeking depends on.
-    public function audio(Meeting $meeting): BinaryFileResponse
+    // Recordings are private (the local disk is never the public one, and the
+    // S3 bucket blocks public access), so this ownership check is the only way
+    // in. On S3 the browser is redirected to a presigned URL that expires; S3
+    // and BinaryFileResponse both handle the HTTP Range requests <audio> seeking needs.
+    public function audio(Meeting $meeting): SymfonyResponse
     {
         abort_unless($meeting->isAccessibleBy(Auth::user()), 403);
-        abort_unless($meeting->audio_path && Storage::disk('local')->exists($meeting->audio_path), 404);
+        abort_unless($meeting->audio_path && Recordings::disk()->exists($meeting->audio_path), 404);
+
+        if (! Recordings::isLocal()) {
+            return redirect()->away(
+                Recordings::disk()->temporaryUrl($meeting->audio_path, now()->addMinutes(30))
+            );
+        }
 
         return response()->file(Storage::disk('local')->path($meeting->audio_path));
     }
@@ -184,7 +193,7 @@ class MeetingController extends Controller
         abort_unless($meeting->isManageableBy(Auth::user()), 403);
 
         if ($meeting->audio_path) {
-            Storage::disk('local')->delete($meeting->audio_path);
+            Recordings::disk()->delete($meeting->audio_path);
         }
 
         $meeting->delete();

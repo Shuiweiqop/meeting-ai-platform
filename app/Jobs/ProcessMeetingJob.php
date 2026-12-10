@@ -12,6 +12,7 @@ use App\Models\Transcript;
 use App\Models\User;
 use App\Rules\SlackWebhookUrl;
 use App\Support\GeminiJson;
+use App\Support\Recordings;
 use FFMpeg\FFMpeg;
 use FFMpeg\Format\Audio\Mp3 as Mp3Format;
 use Gemini\Client;
@@ -43,6 +44,8 @@ class ProcessMeetingJob implements ShouldBeUnique, ShouldQueue
     private const INLINE_AUDIO_LIMIT_BYTES = 15 * 1024 * 1024;
 
     private ?string $extractedAudioPath = null;
+
+    private ?string $downloadedSourcePath = null;
 
     public function __construct(public readonly Meeting $meeting) {}
 
@@ -117,7 +120,7 @@ class ProcessMeetingJob implements ShouldBeUnique, ShouldQueue
 
     private function extractAudio(): string
     {
-        $sourcePath = Storage::disk('local')->path($this->meeting->audio_path);
+        $sourcePath = $this->localSourcePath();
         $relativePath = 'meetings/tmp_'.$this->meeting->id.'.mp3';
         $outputPath = Storage::disk('local')->path($relativePath);
 
@@ -140,11 +143,37 @@ class ProcessMeetingJob implements ShouldBeUnique, ShouldQueue
         return $relativePath;
     }
 
+    /**
+     * FFmpeg needs a file on disk. With local recordings that is the original;
+     * with S3 the recording is downloaded to a temporary local copy first.
+     */
+    private function localSourcePath(): string
+    {
+        if (Recordings::isLocal()) {
+            return Storage::disk('local')->path($this->meeting->audio_path);
+        }
+
+        $extension = pathinfo($this->meeting->audio_path, PATHINFO_EXTENSION);
+        $this->downloadedSourcePath = Recordings::downloadToLocal(
+            $this->meeting->audio_path,
+            'meetings/src_'.$this->meeting->id.'.'.$extension,
+        );
+        Log::info("ProcessMeetingJob [{$this->meeting->id}]: recording downloaded from ".Recordings::diskName().'.');
+
+        return Storage::disk('local')->path($this->downloadedSourcePath);
+    }
+
+    /**
+     * Removes the job's temporary local files: the extracted MP3 and, when
+     * recordings live on S3, the downloaded copy. The original recording is kept.
+     */
     private function cleanupExtractedAudio(): void
     {
-        if ($this->extractedAudioPath) {
-            Storage::disk('local')->delete($this->extractedAudioPath);
-            $this->extractedAudioPath = null;
+        foreach (['extractedAudioPath', 'downloadedSourcePath'] as $property) {
+            if ($this->{$property}) {
+                Storage::disk('local')->delete($this->{$property});
+                $this->{$property} = null;
+            }
         }
     }
 

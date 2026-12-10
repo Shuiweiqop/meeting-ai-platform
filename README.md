@@ -4,7 +4,7 @@ Upload a meeting recording and get back a transcript with speakers and timestamp
 
 **Live:** https://meetingai-ng.duckdns.org
 
-Built with Laravel 13, React (Inertia), and the Google Gemini API. Deployed on AWS EC2 with Docker Compose, behind Nginx with HTTPS.
+Built with Laravel 13, React (Inertia), and the Google Gemini API. Deployed on AWS: EC2 with Docker Compose behind Nginx and HTTPS, recordings in S3.
 
 ---
 
@@ -30,7 +30,7 @@ Built with Laravel 13, React (Inertia), and the Google Gemini API. Deployed on A
 | AI | Google Gemini API (`gemini-2.5-flash` by default) |
 | Media | FFmpeg (audio extraction from video) |
 | Data | MySQL 8, Redis |
-| Infrastructure | AWS EC2, Elastic IP, Docker Compose, Nginx, Let's Encrypt |
+| Infrastructure | AWS EC2, S3, IAM roles, Elastic IP, Docker Compose, Nginx, Let's Encrypt |
 | Quality | Pest (122 tests), Laravel Pint, GitHub Actions CI |
 
 ## How a recording is processed
@@ -65,6 +65,9 @@ flowchart LR
     A -->|save meeting, queue job| M
     Q -->|run ProcessMeetingJob| M
     Q -->|transcribe, summarize| G[Gemini API]
+    A -->|store recording| B[(S3 bucket)]
+    Q -->|download for FFmpeg| B
+    U -.->|presigned URL, audio playback| B
     Q -->|progress events| R
     S -->|meetings:fail-stuck| M
     A --> D
@@ -72,6 +75,8 @@ flowchart LR
 
 - **Nginx is the only public entry point.** Security Group allows 22 (SSH, from one IP), 80, and 443. The app and Reverb ports are bound to `127.0.0.1`, so Laravel can safely trust the proxy headers (`trustProxies(at: '*')`).
 - **One image, four roles.** `app`, `queue`, `reverb`, and `scheduler` all run the same image built from `Dockerfile`, each with a different command.
+- **Recordings are in a private S3 bucket.** Uploads are merged on the server, then moved to S3. The queue worker downloads a temporary copy for FFmpeg and deletes it afterwards. The audio player gets a presigned URL that expires after 30 minutes.
+- **No AWS keys anywhere.** The instance has an IAM role that can only list, read, write and delete objects in that one bucket. The metadata hop limit is 2 so containers can reach the instance's credentials.
 - **Containers talk by service name.** Inside Docker, Laravel reaches MySQL at `mysql:3306` and Reverb at `reverb:8080`; the browser reaches Reverb through Nginx at `wss://<domain>/app/`.
 
 ## Running locally
@@ -99,7 +104,8 @@ The production setup, step by step:
 2. **Elastic IP** attached to the instance, so the address survives stop and start
 3. **Domain**: a DNS A record pointing to the Elastic IP
 4. **Security Group**: 22 from my IP only, 80 and 443 from anywhere
-5. **App**: clone the repo, fill in `.env` (see the server section at the end of `.env.example`), then
+5. **S3 + IAM**: a private bucket in the same region, an IAM role for EC2 with an inline policy limited to that bucket, attached to the instance, and the instance metadata hop limit set to 2
+6. **App**: clone the repo, fill in `.env` (see the server section at the end of `.env.example`), then
 
    ```bash
    # lets plain `docker compose` read both files
@@ -116,7 +122,7 @@ The production setup, step by step:
      node:22-alpine sh -c "npm ci && npm run build"
    ```
 
-6. **Nginx + HTTPS**: copy `deploy/nginx/meeting-ai.conf` to `/etc/nginx/sites-available/`, enable it, then
+7. **Nginx + HTTPS**: copy `deploy/nginx/meeting-ai.conf` to `/etc/nginx/sites-available/`, enable it, then
 
    ```bash
    sudo certbot --nginx -d <your-domain> --redirect
@@ -155,7 +161,7 @@ These all worked on my laptop and only failed after deploying. Each one is fixed
 
 - **Speaker names depend on the audio.** Separation is done by voice, so similar voices (or synthetic test audio) can be merged into one speaker. Names are only assigned when the conversation gives clear evidence; otherwise the transcript keeps `Speaker A`, `Speaker B`. Speakers can be corrected with **Edit transcript**.
 - **Timestamps are estimated by Gemini** and can drift on longer recordings.
-- **Single server.** Recordings are stored on the instance disk and MySQL runs in a container on the same machine.
+- **Single server.** MySQL runs in a container on the same machine as the app.
 
 ## Testing
 
@@ -168,6 +174,5 @@ GitHub Actions runs Pint, the test suite, and `npm run build` on pushes and pull
 
 ## Roadmap
 
-- Store recordings in S3, with access through an IAM role instead of keys
 - Deploy automatically from GitHub Actions after tests pass
 - CloudWatch logs and alarms
