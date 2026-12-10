@@ -4,9 +4,10 @@ import InputLabel from '@/Components/InputLabel';
 import PrimaryButton from '@/Components/PrimaryButton';
 import TextInput from '@/Components/TextInput';
 import GuestLayout from '@/Layouts/GuestLayout';
-import { Head, Link, useForm } from '@inertiajs/react';
+import { Head, Link, useForm, usePage } from '@inertiajs/react';
 
 export default function Login({ status, canResetPassword }) {
+    const { canRegister } = usePage().props;
     const { data, setData, post, processing, errors, reset } = useForm({
         email: '',
         password: '',
@@ -99,15 +100,17 @@ export default function Login({ status, canResetPassword }) {
                     Log in
                 </PrimaryButton>
 
-                <p className="mt-6 text-center text-sm text-gray-500">
-                    Don&apos;t have an account?{' '}
-                    <Link
-                        href={route('register')}
-                        className="font-semibold text-indigo-600 hover:text-indigo-500"
-                    >
-                        Sign up
-                    </Link>
-                </p>
+                {canRegister && (
+                    <p className="mt-6 text-center text-sm text-gray-500">
+                        Don&apos;t have an account?{' '}
+                        <Link
+                            href={route('register')}
+                            className="font-semibold text-indigo-600 hover:text-indigo-500"
+                        >
+                            Sign up
+                        </Link>
+                    </p>
+                )}
             </form>
         </GuestLayout>
     );
