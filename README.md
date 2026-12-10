@@ -77,6 +77,7 @@ flowchart LR
 - **One image, four roles.** `app`, `queue`, `reverb`, and `scheduler` all run the same image built from `Dockerfile`, each with a different command.
 - **Recordings are in a private S3 bucket.** Uploads are merged on the server, then moved to S3. The queue worker downloads a temporary copy for FFmpeg and deletes it afterwards. The audio player gets a presigned URL that expires after 30 minutes.
 - **No AWS keys anywhere.** The instance has an IAM role that can only list, read, write and delete objects in that one bucket. The metadata hop limit is 2 so containers can reach the instance's credentials.
+- **Sign-up is closed on the demo server.** Each upload uses my Gemini quota, so `REGISTRATION_ENABLED=false` hides the sign-up link and returns 404 for `/register`. Demo accounts are created by hand.
 - **Containers talk by service name.** Inside Docker, Laravel reaches MySQL at `mysql:3306` and Reverb at `reverb:8080`; the browser reaches Reverb through Nginx at `wss://<domain>/app/`.
 
 ## Running locally

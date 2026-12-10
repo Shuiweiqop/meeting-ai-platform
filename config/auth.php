@@ -114,4 +114,16 @@ return [
 
     'password_timeout' => env('AUTH_PASSWORD_TIMEOUT', 10800),
 
+    /*
+    |--------------------------------------------------------------------------
+    | Public Registration
+    |--------------------------------------------------------------------------
+    |
+    | Every uploaded recording is processed with the owner's Gemini quota, so
+    | the public deployment turns sign-up off and uses accounts created by hand.
+    |
+    */
+
+    'registration' => (bool) env('REGISTRATION_ENABLED', true),
+
 ];
