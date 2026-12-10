@@ -45,3 +45,9 @@ All prompt call sites decode through `App\Support\GeminiJson::decode()`, which s
 - `mapSpeakers()` then names labels only from evidence in the transcript (self-introductions, being addressed by name). Names may come from the conversation itself, not just team members, and weak evidence maps to `Unknown`.
 - `applySpeakerMap()` enforces the result: only generic labels are renamed, `Unknown`/empty values keep the label, and a name claimed by two labels is dropped for both so different voices are never merged into one person.
 
+## Recording storage
+
+- Recordings live on the disk named by `config('filesystems.recordings')` (`RECORDINGS_DISK`): `local` in development, `s3` in production. Always go through `App\Support\Recordings`, never `Storage::disk('local')` directly, for the original recording.
+- Uploads (chunk merge, video extraction) and FFmpeg always work on local files. `Recordings::storeFromLocal()` moves a finished file to S3; the job's `localSourcePath()` downloads a temporary copy, and `cleanupExtractedAudio()` deletes it on success and in `failed()`.
+- `MeetingController::audio()` redirects to a 30-minute presigned URL on S3. The bucket blocks all public access; the ownership check before the redirect is the only way in.
+

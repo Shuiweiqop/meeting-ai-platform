@@ -28,6 +28,18 @@ return [
     |
     */
 
+    /*
+    |--------------------------------------------------------------------------
+    | Recordings Disk
+    |--------------------------------------------------------------------------
+    |
+    | Where meeting recordings are kept: "local" (the private local disk) for
+    | development, "s3" in production. See App\Support\Recordings.
+    |
+    */
+
+    'recordings' => env('RECORDINGS_DISK', 'local'),
+
     'disks' => [
 
         'local' => [
